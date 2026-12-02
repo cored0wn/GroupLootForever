@@ -1,0 +1,5 @@
+{
+  "name": "forever",
+  "interface": "16001",
+  "default": true
+}

@@ -4,3 +4,6 @@ AGENTS.md export-ignore
 tests/ export-ignore
 release.ps1 export-ignore
 docs/ export-ignore
+.github/ export-ignore
+scripts/ export-ignore
+targets/ export-ignore

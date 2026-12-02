@@ -1,0 +1,40 @@
+# Builds one zip per build target (targets/<name>/, see scripts/build.py) and attaches them
+# to the GitHub release. Runs when a release is published for a tag vX.Y.Z (every target)
+# or vX.Y.Z+<target>.<n> (only that target). release.ps1 already attaches the zip of the
+# default target; the build replaces it with the same name.
+name: Build release targets
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and attach to its release
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: astral-sh/setup-uv@v5
+      - name: Tests
+        run: |
+          uv run tests/test_rolls.py
+          uv run tests/test_build.py
+      - name: Build
+        run: python3 scripts/build.py --tag "$TAG" --out dist
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.zip --clobber

@@ -21,7 +21,7 @@ Rafael asks.
 
 ## After each change
 
-1. `uv run tests/test_rolls.py` must print `ALL OK` (`-v` prints each case). A new chat
+1. `uv run tests/test_rolls.py` and `uv run tests/test_build.py` must print `ALL OK` (`-v` prints each case). A new chat
    line, history field or end condition gets its case. The pre-commit hook in `.githooks/`
    runs it too (enable per clone: `git config core.hooksPath .githooks`).
 2. Commit and push.
@@ -51,8 +51,10 @@ players and states, and why each row ended.
 
 ## 3.3.5a
 
-The same `GroupLootForever.lua` runs on a 3.3.5a client (`## Interface: 30300, 16001`; that
-client reads only the plain `.toc`). What differs, and why it works, is in the comment at
+The same `GroupLootForever.lua` runs on a 3.3.5a client. The repo's `.toc` is Forever's
+(16001); the zips are built per target by `scripts/build.py` (GitHub Action on a published
+release; see `targets/README.md`: `vX.Y.Z` builds every target, `vX.Y.Z+wotlk.N` only
+that one, and only when nothing outside `targets/wotlk/` changed). What differs, and why it works, is in the comment at
 the top of the file. The test has a LEGACY stub for it (the old API, the strings of the
 3.3.5 `GlobalStrings.lua`, the roll frame of `LootFrame.xml`); a case marked "3.3.5"
 is the one to add for a new difference. Nothing of it was run in a 3.3.5 client yet.

@@ -22,6 +22,7 @@ if ((git branch --show-current) -ne 'main') { throw 'not on main' }
 if (git tag --list "v$Version") { throw "tag v$Version already exists" }
 
 uv run -q tests/test_rolls.py; Assert-Ok 'tests'
+uv run -q tests/test_build.py; Assert-Ok 'build tests'
 
 $toc = Get-Content -Raw GroupLootForever.toc
 $bumped = $toc -replace '(?m)^## Version: .*$', "## Version: $Version"
