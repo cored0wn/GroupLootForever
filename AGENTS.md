@@ -49,6 +49,14 @@ Ask Rafael to type `/glf debug`, roll for loot in a group and `/reload`, then re
 yourself. It records each roll start, chat pick, CANCEL_LOOT_ROLL, history drop with its
 players and states, and why each row ended.
 
+## 3.3.5a
+
+The same `GroupLootForever.lua` runs on a 3.3.5a client (`## Interface: 30300, 16001`; that
+client reads only the plain `.toc`). What differs, and why it works, is in the comment at
+the top of the file. The test has a LEGACY stub for it (the old API, the strings of the
+3.3.5 `GlobalStrings.lua`, the roll frame of `LootFrame.xml`); a case marked "3.3.5"
+is the one to add for a new difference. Nothing of it was run in a 3.3.5 client yet.
+
 ## Client rules
 
 What is and is not confirmed on Forever (chat strings, C_LootHistory, CANCEL_LOOT_ROLL,

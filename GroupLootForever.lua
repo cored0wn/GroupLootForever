@@ -36,12 +36,29 @@
 --
 -- Text sits only on button font strings (SetText): on Forever a separate font string
 -- stayed blank in Rogue Poison (2026-11-19), for a reason never found.
+--
+-- WoW 3.3.5a (Wrath, private servers such as TrinityCore), the same file:
+-- * The chat lines are built by the client from its own GlobalStrings
+--   (FrameXML/GlobalStrings.lua, in the client's locale). TrinityCore's SMSG_LOOT_ROLL /
+--   SMSG_LOOT_ROLL_WON / SMSG_LOOT_ALL_PASSED carry only GUIDs, the item id, a roll number
+--   and a roll type (Group::SendLootRoll), never text, so the patterns built from the
+--   globals fit any server and any locale. Differences from Forever: the lines have no
+--   "|HlootHistory:%d|h[Loot]|h: " prefix, the NO_SPAM lines use positional arguments
+--   ("%1$s won: %3$s (Need - %2$d)"), and there is no Transmog and no OFF_SPEC line.
+-- * The server tells every player in the roll about the automatic passes before it
+--   starts the roll, so those lines arrive before START_LOOT_ROLL: kept in `early`.
+-- * The roll frame is GroupLootFrame1..4 from FrameXML/LootFrame.xml: frame.needButton
+--   (GroupLootFrame1RollButton), greedButton, disenchantButton and passButton (the X).
+-- * No IsInRaid, GetNumGroupMembers, C_Timer, C_LootHistory or Ambiguate, and
+--   RAID_CLASS_COLORS has r, g, b only; each has a fallback below.
+-- Not run in a 3.3.5 client yet: tests/test_rolls.py covers it with a stub of that API.
 
 local addon = {}
 GroupLootForever = addon
 
 local LOG_MAX = 1000
 local TIMEOUT_EXTRA = 5 -- seconds past the roll time before a row is dropped anyway
+local EARLY_TIME = 5 -- seconds a pick that came before its roll starts is kept
 local TEST_TIME = 30
 
 local CATS = {
@@ -56,11 +73,79 @@ addon.CATS = CATS
 local LABEL = {}
 for _, cat in ipairs(CATS) do LABEL[cat.key] = cat end
 
--- The game's roll frame buttons, by category.
-local BUTTONS = { need = "NeedButton", greed = "GreedButton", de = "DisenchantButton",
-  transmog = "TransmogButton", pass = "PassButton" }
+-- The game's roll frame buttons, by category: the names to try, as a key of the frame's
+-- LootButtonContainer (Mainline, Forever), a key of the frame, or the end of the frame's
+-- global name (3.3.5: GroupLootFrame1RollButton is Need).
+local BUTTONS = {
+  need = { "NeedButton", "needButton", "RollButton" },
+  greed = { "GreedButton", "greedButton" },
+  de = { "DisenchantButton", "disenchantButton" },
+  transmog = { "TransmogButton" },
+  pass = { "PassButton", "passButton" },
+}
 
 local function secret(v) return issecretvalue ~= nil and issecretvalue(v) end
+
+-- Older clients ----------------------------------------------------------------------
+
+local function inGroup()
+  if IsInGroup then return IsInGroup() end
+  return GetNumRaidMembers() > 0 or GetNumPartyMembers() > 0
+end
+
+-- The unit ids of the group: raid1..n, or player and party1..n.
+local function groupUnits()
+  local list = {}
+  if IsInRaid then
+    if IsInRaid() then
+      for i = 1, GetNumGroupMembers() do list[#list + 1] = "raid" .. i end
+    else
+      list[1] = "player"
+      for i = 1, GetNumSubgroupMembers() do list[#list + 1] = "party" .. i end
+    end
+  elseif GetNumRaidMembers() > 0 then
+    -- 3.3.5: the raid count includes you.
+    for i = 1, GetNumRaidMembers() do list[#list + 1] = "raid" .. i end
+  else
+    list[1] = "player"
+    for i = 1, GetNumPartyMembers() do list[#list + 1] = "party" .. i end
+  end
+  return list
+end
+
+-- C_Timer.After, or on 3.3.5 an OnUpdate frame that is hidden while nothing waits.
+local after = C_Timer and C_Timer.After
+if not after then
+  local queue = {}
+  local driver = CreateFrame("Frame")
+  driver:Hide()
+  driver:SetScript("OnUpdate", function(self, elapsed)
+    for i = #queue, 1, -1 do
+      local q = queue[i]
+      q.t = q.t - elapsed
+      if q.t <= 0 then
+        tremove(queue, i)
+        q.fn()
+      end
+    end
+    if #queue == 0 then self:Hide() end
+  end)
+  after = function(sec, fn)
+    tinsert(queue, { t = sec, fn = fn })
+    driver:Show()
+  end
+end
+
+-- "ffrrggbb" of a class: RAID_CLASS_COLORS.<class>.colorStr, or built from r, g, b (3.3.5).
+local function classColor(class)
+  local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+  if type(c) ~= "table" then return nil end
+  if c.colorStr then return c.colorStr end
+  if c.r and c.g and c.b then
+    return format("ff%02x%02x%02x", math.floor(c.r * 255 + 0.5), math.floor(c.g * 255 + 0.5),
+      math.floor(c.b * 255 + 0.5))
+  end
+end
 
 local function log(fmt, ...)
   if not (GroupLootForeverDB and GroupLootForeverDB.debug) then return end
@@ -77,7 +162,10 @@ end
 
 -- Chat lines. "done" ends the roll. Order matters: "Everyone passed on: %s" would also
 -- match "%s passed on: %s", and "You passed on: %s" would match it with the name "You",
--- so the end lines go first, then your own lines, then everyone else's.
+-- so the end lines go first, then your own lines, then everyone else's. On 3.3.5 the lines
+-- have no prefix, so "%s automatically passed on: %s because he cannot..." would also match
+-- "%s passed on: %s" (with the name "Thrall automatically"): the automatic passes go
+-- before the plain one.
 local LINES = {
   { "LOOT_ROLL_ALL_PASSED", "done", true },
   { "LOOT_ROLL_YOU_WON", "done", true },
@@ -101,25 +189,35 @@ local LINES = {
   { "LOOT_ROLL_NEED", "need" },
   { "LOOT_ROLL_GREED", "greed" },
   { "LOOT_ROLL_DISENCHANT", "de" },
-  { "LOOT_ROLL_PASSED", "pass" },
   { "LOOT_ROLL_PASSED_AUTO", "pass" },
   { "LOOT_ROLL_PASSED_AUTO_FEMALE", "pass" },
+  { "LOOT_ROLL_PASSED", "pass" },
 }
 
 -- "%s" and "%d" become captures; the player is the first "%s" (unless the line is your
--- own) and the item link is the last one.
+-- own) and the item link is the last one. A positional "%2$s" (3.3.5's "%1$s won: %3$s
+-- (Need - %2$d)", and other locales reorder them) is the argument it names, so the
+-- player is the "%s" with the lowest argument number and the link the one with the
+-- highest; the captures stay in the order they appear in the line.
 local patterns
 local function compile()
   patterns = {}
   for _, l in ipairs(LINES) do
     local fmt = _G[l[1]]
     if type(fmt) == "string" then
-      local order = {}
-      local p = fmt:gsub("%%([sd])", function(t) order[#order + 1] = t; return "\1" end)
+      local order, seq = {}, 0
+      local p = fmt:gsub("%%(%d*)%$?([sd])", function(n, t)
+        seq = seq + 1
+        order[#order + 1] = { t = t, arg = tonumber(n) or seq }
+        return "\1"
+      end)
       p = p:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\1", "(.-)")
       local nameAt, linkAt
-      for i, t in ipairs(order) do
-        if t == "s" then nameAt = nameAt or i; linkAt = i end
+      for i, o in ipairs(order) do
+        if o.t == "s" then
+          if not nameAt or o.arg < order[nameAt].arg then nameAt = i end
+          if not linkAt or o.arg > order[linkAt].arg then linkAt = i end
+        end
       end
       tinsert(patterns, { pat = "^" .. p .. "$", cat = l[2], mine = l[3], nameAt = nameAt, linkAt = linkAt })
     end
@@ -135,14 +233,8 @@ end
 
 -- Group member name -> unit.
 local function units()
-  local map, list = {}, {}
-  if IsInRaid() then
-    for i = 1, GetNumGroupMembers() do list[#list + 1] = "raid" .. i end
-  else
-    list[1] = "player"
-    for i = 1, GetNumSubgroupMembers() do list[#list + 1] = "party" .. i end
-  end
-  for _, unit in ipairs(list) do
+  local map = {}
+  for _, unit in ipairs(groupUnits()) do
     local name = UnitName(unit)
     if name and not secret(name) then map[name] = unit end
   end
@@ -152,6 +244,16 @@ end
 local rolls = {} -- active rolls, oldest first
 addon.rolls = rolls
 local refresh
+
+-- Picks whose roll has not started yet (see the 3.3.5 note at the top): { key, who, cat, at }.
+local early = {}
+local function keepEarly(key, who, cat)
+  local now = GetTime()
+  for i = #early, 1, -1 do
+    if now - early[i].at > EARLY_TIME then tremove(early, i) end
+  end
+  if key and who then tinsert(early, { key = key, who = who, cat = cat, at = now }) end
+end
 
 local function finish(r, why)
   for i, x in ipairs(rolls) do
@@ -176,8 +278,8 @@ end
 
 -- "Name (32)" with the name in its class colour.
 function addon.describe(name, class, level)
-  local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
-  local text = color and color.colorStr and ("|c" .. color.colorStr .. name .. "|r") or name
+  local color = classColor(class)
+  local text = color and ("|c" .. color .. name .. "|r") or name
   return format("%s (%s)", text, (level and level > 0) and level or "??")
 end
 
@@ -197,8 +299,19 @@ local function startRoll(id, rollTime)
   end
   tinsert(rolls, r)
   log("start roll %s %s time %s", id, link, rollTime)
+  keepEarly() -- drops the old ones
+  for i = #early, 1, -1 do
+    local e = early[i]
+    if e.key == r.key then
+      tremove(early, i)
+      if not r.choice[e.who] then
+        r.who[e.who], r.choice[e.who] = true, e.cat
+        log("early %s %s", e.cat, e.who)
+      end
+    end
+  end
   if type(rollTime) == "number" and rollTime > 0 then
-    C_Timer.After(rollTime / 1000 + TIMEOUT_EXTRA, function() finish(r, "timeout") end)
+    after(rollTime / 1000 + TIMEOUT_EXTRA, function() finish(r, "timeout") end)
   end
   refresh()
   return r
@@ -214,8 +327,10 @@ local function onChat(msg)
       local key = itemKey(caps[p.linkAt])
       local who = p.mine and UnitName("player") or short(caps[p.nameAt])
       log("chat %s %s item %s", p.cat, who, key)
+      local open = false
       for _, r in ipairs(rolls) do
         if r.key == key then
+          open = true
           if p.cat == "done" then finish(r, "chat"); return end
           -- Two rolls for the same item: the pick goes to the oldest one still open for
           -- this player.
@@ -226,6 +341,8 @@ local function onChat(msg)
           end
         end
       end
+      -- No roll for that item yet: the server sends the automatic passes before it starts it.
+      if not open and p.cat ~= "done" then keepEarly(key, who, p.cat) end
       return
     end
   end
@@ -350,12 +467,15 @@ local function rollFrames()
   return list
 end
 
-local function findButton(frame, key)
+-- One button of a roll frame, by category (BUTTONS).
+local function findButton(frame, cat)
   local box = frame.LootButtonContainer
-  if type(box) == "table" and type(box[key]) == "table" then return box[key] end
-  if type(frame[key]) == "table" then return frame[key] end
   local name = frame.GetName and frame:GetName()
-  return name and type(_G[name .. key]) == "table" and _G[name .. key] or nil
+  for _, key in ipairs(BUTTONS[cat]) do
+    if type(box) == "table" and type(box[key]) == "table" then return box[key] end
+    if type(frame[key]) == "table" then return frame[key] end
+    if name and type(_G[name .. key]) == "table" then return _G[name .. key] end
+  end
 end
 
 local function frameRoll(frame)
@@ -372,8 +492,8 @@ local function decorate(frame)
   local d = decorated[frame]
   if d then return d end
   d = { badges = {} }
-  for key, name in pairs(BUTTONS) do
-    local b = findButton(frame, name)
+  for key in pairs(BUTTONS) do
+    local b = findButton(frame, key)
     if b then
       -- The number, on a frame of ours with the mouse off, so clicks reach the button.
       local badge = CreateFrame("Button", nil, b)
@@ -382,7 +502,7 @@ local function decorate(frame)
       badge:SetSize(16, 12)
       badge:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 3, -2)
       badge:SetFrameLevel(b:GetFrameLevel() + 2)
-      badge:SetNormalFontObject("NumberFontNormal")
+      badge:SetNormalFontObject(NumberFontNormal or "NumberFontNormal")
       badge:Hide()
       d.badges[key] = badge
       -- Runs after the game's own OnEnter, so the names go under its tooltip.
@@ -393,14 +513,14 @@ local function decorate(frame)
     end
   end
   -- The pending count, left of the Need button's bottom corner: between Need and Greed.
-  local need = findButton(frame, BUTTONS.need)
+  local need = findButton(frame, "need")
   if need then
     d.pending = CreateFrame("Button", nil, frame)
     d.pending.glfOwn = true
     d.pending:SetSize(20, 14)
     d.pending:SetPoint("RIGHT", need, "BOTTOMLEFT", -2, 0)
     d.pending:SetFrameLevel(need:GetFrameLevel() + 2)
-    d.pending:SetNormalFontObject("NumberFontNormal")
+    d.pending:SetNormalFontObject(NumberFontNormal or "NumberFontNormal")
     d.pending.cat = LABEL.pending
     d.pending:SetScript("OnEnter", showNames)
     d.pending:SetScript("OnLeave", hideTooltip)
@@ -466,7 +586,7 @@ local function cloneFrame(src, name)
     if t == "Texture" then
       local layer, sub = r:GetDrawLayer()
       c = parent:CreateTexture(nil, layer, nil, sub)
-      local atlas = r:GetAtlas()
+      local atlas = r.GetAtlas and r:GetAtlas() -- no atlases on 3.3.5
       if atlas then
         c:SetAtlas(atlas)
       else
@@ -477,7 +597,8 @@ local function cloneFrame(src, name)
       c:SetBlendMode(r:GetBlendMode())
     elseif t == "FontString" then
       c = parent:CreateFontString(nil, (r:GetDrawLayer()))
-      c:SetFontObject(r:GetFontObject() or GameFontNormal)
+      local font = r.GetFontObject and r:GetFontObject()
+      if font then c:SetFontObject(font) else c:SetFont(r:GetFont()) end
       c:SetJustifyH(r:GetJustifyH())
       c:SetJustifyV(r:GetJustifyV())
     else
@@ -524,6 +645,12 @@ local function cloneFrame(src, name)
     for k, v in pairs(s) do
       if type(k) == "string" and map[v] then c[k] = map[v] end
     end
+    -- 3.3.5 names its parts "$parentName", "$parentIconFrame" and has no key for them:
+    -- GroupLootFrame1Name becomes copy.Name.
+    local sn, rn = s.GetName and s:GetName(), src.GetName and src:GetName()
+    if s ~= src and sn and rn and sn:sub(1, #rn) == rn and #sn > #rn then
+      map[src][sn:sub(#rn + 1)] = c
+    end
   end
   return map[src]
 end
@@ -543,8 +670,8 @@ local function makeTestFrame()
   f:Hide()
   f:SetFrameStrata("DIALOG")
   -- Set before decorate() hooks OnEnter: SetScript would drop that hook.
-  for key, name in pairs(BUTTONS) do
-    local b = findButton(f, name)
+  for key in pairs(BUTTONS) do
+    local b = findButton(f, key)
     if b then
       b:SetScript("OnClick", function() f:Hide() end)
       b:SetScript("OnEnter", function(self)
@@ -556,9 +683,9 @@ local function makeTestFrame()
     end
   end
   -- The game shows Transmog or Greed in the same spot; the copy keeps Greed.
-  local transmog = findButton(f, "TransmogButton")
+  local transmog = findButton(f, "transmog")
   if transmog then transmog:Hide() end
-  local icon = type(f.IconFrame) == "table" and f.IconFrame.Icon
+  local icon = type(f.IconFrame) == "table" and f.IconFrame.Icon or f.IconFrameIcon
   if type(icon) == "table" then icon:SetTexture(TEST_ICON) end
   if type(f.Name) == "table" then f.Name:SetText("|cff0070dd" .. TEST_ITEM .. "|r") end
   testFrame = f
@@ -580,7 +707,7 @@ function addon.dump(obj, path, depth)
         tostring(rp), x or 0, y or 0)
     end
     if t == "Texture" then
-      s = s .. " atlas=" .. tostring(o:GetAtlas()) .. " file=" .. tostring(o:GetTexture())
+      s = s .. " atlas=" .. tostring(o.GetAtlas and o:GetAtlas()) .. " file=" .. tostring(o:GetTexture())
     elseif t == "FontString" then
       s = s .. " font=" .. tostring(o:GetFontObject() and o:GetFontObject():GetName())
     end
@@ -625,7 +752,7 @@ local function testRoll()
     if x.id == "test" then finish(x, "test again") break end
   end
   tinsert(rolls, r)
-  C_Timer.After(TEST_TIME, function()
+  after(TEST_TIME, function()
     if testFrame then testFrame:Hide() end
     finish(r, "test over")
   end)
@@ -649,8 +776,10 @@ events:SetScript("OnEvent", function(_, event, ...)
     GroupLootForeverDB = GroupLootForeverDB or {}
     GroupLootForeverDB.log = {}
     GroupLootForeverDB.point = nil -- the removed panel's position
+    -- 3.3.5 has PARTY_MEMBERS_CHANGED and RAID_ROSTER_UPDATE, not GROUP_ROSTER_UPDATE.
+    local roster = IsInGroup and { "GROUP_ROSTER_UPDATE" } or { "PARTY_MEMBERS_CHANGED", "RAID_ROSTER_UPDATE" }
     for _, e in ipairs({ "START_LOOT_ROLL", "CANCEL_LOOT_ROLL", "CANCEL_ALL_LOOT_ROLLS",
-      "CHAT_MSG_LOOT", "LOOT_HISTORY_UPDATE_DROP", "GROUP_ROSTER_UPDATE" }) do
+      "CHAT_MSG_LOOT", "LOOT_HISTORY_UPDATE_DROP", roster[1], roster[2] }) do
       -- An event the client lacks would raise an error when registered.
       if not pcall(events.RegisterEvent, events, e) then log("no event %s", e) end
     end
@@ -661,7 +790,7 @@ events:SetScript("OnEvent", function(_, event, ...)
   elseif event == "START_LOOT_ROLL" then
     startRoll(...)
     -- The game may open its frame for this roll after this handler: look again.
-    C_Timer.After(0, refresh)
+    after(0, refresh)
   elseif event == "CANCEL_LOOT_ROLL" then
     log("cancel roll %s", ...)
     refresh()
@@ -674,8 +803,9 @@ events:SetScript("OnEvent", function(_, event, ...)
   elseif event == "LOOT_HISTORY_UPDATE_DROP" then
     local ok, err = pcall(onHistory, ...)
     if not ok then log("history error %s", err) end
-  elseif event == "GROUP_ROSTER_UPDATE" then
-    if not IsInGroup() then
+  elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED"
+    or event == "RAID_ROSTER_UPDATE" then
+    if not inGroup() then
       for i = #rolls, 1, -1 do
         if rolls[i].id ~= "test" then tremove(rolls, i) end
       end

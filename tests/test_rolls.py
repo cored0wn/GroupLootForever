@@ -8,6 +8,11 @@ Run: uv run tests/test_rolls.py [-v]
 
 The chat strings are Forever's own (GlobalStrings, build 1.60.1.70959, wago.tools). What
 C_LootHistory returns in game is a guess here (the retail shape) until a debug log shows it.
+
+The cases marked "3.3.5" run the same file against LEGACY below: the 3.3.5a client's API
+(no IsInRaid, C_Timer, C_LootHistory or Ambiguate, class colours as r, g, b), its own chat
+strings (FrameXML/GlobalStrings.lua of the 3.3.5 tag in github.com/Gethe/wow-ui-source) and
+its roll frame (FrameXML/LootFrame.xml: frame.needButton = GroupLootFrame1RollButton...).
 """
 import pathlib
 import sys
@@ -25,7 +30,8 @@ format, tinsert, tremove, strlower = string.format, table.insert, table.remove, 
 unpack = unpack or table.unpack
 function strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 date = os.date
-function GetTime() return 0 end
+now = 0
+function GetTime() return now end
 
 LOOT_ROLL_PASSED = "|HlootHistory:%d|h[Loot]|h: %s passed on: %s"
 LOOT_ROLL_ALL_PASSED = "|HlootHistory:%d|h[Loot]|h: Everyone passed on: %s"
@@ -137,11 +143,12 @@ KEYS = { "NeedButton", "GreedButton", "PassButton", "TransmogButton" }
 function CreateFrame(_, name, parent, template)
   if template and not templates[template] then error("no template " .. template) end
   local f = newFrame(parent)
-  if name then _G[name] = f end
+  if name then _G[name] = f; f.gname = name end
   if name == nil and parent == nil then events = f end
   return f
 end
 function M:HasScript() return true end
+function M:GetName() return rawget(self, "gname") end
 function M:GetChildren()
   local out = {}
   for _, f in ipairs(frames) do if rawget(f, "parent") == self then tinsert(out, f) end end
@@ -171,9 +178,16 @@ function openFrame(id) GroupLootFrame1.rollID = id; GroupLootFrame1:Show() end
 function closeFrame() GroupLootFrame1:Hide() end
 -- The roll frame the helpers below look at.
 function rf() return rollFrameUnderTest or GroupLootFrame1 end
+-- A button of the roll frame under test: Mainline keeps them in LootButtonContainer, 3.3.5
+-- on the frame itself, under keys that start lower case.
+function btn(k)
+  local box = rawget(rf(), "LootButtonContainer")
+  if box then return box[k] end
+  return rawget(rf(), k:sub(1, 1):lower() .. k:sub(2))
+end
 -- The number on a button of the game's frame, or nil when hidden.
 function badge(k)
-  local b = rf().LootButtonContainer[k]
+  local b = btn(k)
   for _, f in ipairs(frames) do
     if rawget(f, "parent") == b and f ~= rawget(b, "fs") and visible(f) then return f.text end
   end
@@ -194,11 +208,19 @@ function pendingAnchor()
 end
 -- Hover a button of the game's frame: its own OnEnter, then the hooked one.
 function enter(k)
-  local b = rf().LootButtonContainer[k]
+  local b = btn(k)
   GameTooltip.lines, GameTooltip.owner = {}, nil
   b.scripts.OnEnter(b)
   local h = rawget(b, "hooks"); if h and h.OnEnter then h.OnEnter(b) end
   return GameTooltip.lines
+end
+
+-- Moves the clock of the 3.3.5 timer (an OnUpdate frame) on.
+function tick(sec)
+  for _, f in ipairs(frames) do
+    local fn = rawget(f, "scripts") and f.scripts.OnUpdate
+    if fn and rawget(f, "shown") then fn(f, sec) end
+  end
 end
 
 -- History: [encounter:list] -> drop table.
@@ -254,6 +276,62 @@ function hoverPending()
 end
 """
 
+LEGACY = r"""
+-- The 3.3.5a client: what is not there, and the strings of its GlobalStrings.lua. There is no
+-- "|HlootHistory:%d|h[Loot]|h: " prefix, so "%s passed on: %s" also fits the automatic pass.
+IsInRaid, IsInGroup, GetNumGroupMembers, GetNumSubgroupMembers = nil, nil, nil, nil
+C_Timer, C_LootHistory, Ambiguate = nil, nil, nil
+LOOT_ROLL_YOU_WON_NO_SPAM_TRANSMOG, LOOT_ROLL_WON_NO_SPAM_TRANSMOGRIFICATION = nil, nil
+LOOT_ROLL_NEED_SELF_OFF_SPEC, LOOT_ROLL_WON_NO_SPAM_NEED_OFF_SPEC = nil, nil
+LOOT_ROLL_YOU_WON_NO_SPAM_NEED_OFF_SPEC = nil
+LOOT_ROLL_ALL_PASSED = "Everyone passed on: %s"
+LOOT_ROLL_DISENCHANT = "%s has selected Disenchant for: %s"
+LOOT_ROLL_DISENCHANT_SELF = "You have selected Disenchant for: %s"
+LOOT_ROLL_GREED = "%s has selected Greed for: %s"
+LOOT_ROLL_GREED_SELF = "You have selected Greed for: %s"
+LOOT_ROLL_NEED = "%s has selected Need for: %s"
+LOOT_ROLL_NEED_SELF = "You have selected Need for: %s"
+LOOT_ROLL_PASSED = "%s passed on: %s"
+LOOT_ROLL_PASSED_AUTO = "%s automatically passed on: %s because he cannot loot that item."
+LOOT_ROLL_PASSED_AUTO_FEMALE = "%s automatically passed on: %s because she cannot loot that item."
+LOOT_ROLL_PASSED_SELF = "You passed on: %s"
+LOOT_ROLL_PASSED_SELF_AUTO = "You automatically passed on: %s because you cannot loot that item."
+LOOT_ROLL_WON = "%s won: %s"
+LOOT_ROLL_WON_NO_SPAM_DE = "%1$s won: %3$s |cff818181(Disenchant - %2$d)|r"
+LOOT_ROLL_WON_NO_SPAM_GREED = "%1$s won: %3$s |cff818181(Greed - %2$d)|r"
+LOOT_ROLL_WON_NO_SPAM_NEED = "%1$s won: %3$s |cff818181(Need - %2$d)|r"
+LOOT_ROLL_YOU_WON = "You won: %s"
+LOOT_ROLL_YOU_WON_NO_SPAM_DE = "You won: %2$s |cff818181(Disenchant - %1$d)|r"
+LOOT_ROLL_YOU_WON_NO_SPAM_GREED = "You won: %2$s |cff818181(Greed - %1$d)|r"
+LOOT_ROLL_YOU_WON_NO_SPAM_NEED = "You won: %2$s |cff818181(Need - %1$d)|r"
+RAID_CLASS_COLORS = {
+  ROGUE = { r = 1, g = 0.96, b = 0.41 }, SHAMAN = { r = 0, g = 0.44, b = 0.87 },
+  MAGE = { r = 0.41, g = 0.8, b = 0.94 }, PALADIN = { r = 0.96, g = 0.55, b = 0.73 },
+  HUNTER = { r = 0.67, g = 0.83, b = 0.45 },
+}
+NumberFontNormal = {}
+function GetNumRaidMembers()
+  local n = 0 for k in pairs(group) do if k:match("^raid") then n = n + 1 end end return n
+end
+function GetNumPartyMembers()
+  local n = 0 for k in pairs(group) do if k:match("^party") then n = n + 1 end end return n
+end
+-- FrameXML/LootFrame.xml: GroupLootFrame1 with its buttons as keys and as $parentRollButton...
+local f = CreateFrame("Frame", "GroupLootFrame1", UIParent)
+f.shown = false
+for key, name in pairs({ needButton = "RollButton", greedButton = "GreedButton",
+  disenchantButton = "DisenchantButton", passButton = "PassButton" }) do
+  local b = CreateFrame("Button", "GroupLootFrame1" .. name, f)
+  b.scripts.OnEnter = function(self) GameTooltip:SetOwner(self); GameTooltip:AddLine(key) end
+  b.scripts.OnClick = function() error("the game's own click on a made-up roll") end
+  f[key] = b
+end
+local iconFrame = CreateFrame("Button", "GroupLootFrame1IconFrame", f)
+CreateFrame("Frame", "GroupLootFrame1IconFrameIcon", iconFrame)
+function f:GetCenter() return 640, 213 end
+function f:GetBottom() return 180 end
+"""
+
 PARTY = r"""
 group = {
   player = { "Eraluna", "ROGUE", 32, true },
@@ -265,10 +343,12 @@ group = {
 """
 
 
-def run(script, setup=PARTY):
+def run(script, setup=PARTY, legacy=False):
     lua = L.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(STUBS)
     lua.execute(setup)
+    if legacy:
+        lua.execute(LEGACY)
     lua.execute("GroupLootForeverDB = GroupLootForeverDB_seed")  # saved variables: nil unless a case seeds them
     lua.execute(ADDON.read_text(encoding="utf-8"))
     lua.execute('fire("ADDON_LOADED", "GroupLootForever")')
@@ -605,6 +685,170 @@ def _():
     out = run(r'''return GroupLootForeverDB.point == nil''',
         setup=PARTY + "GroupLootForeverDB_seed = { point = { 'TOP', 'TOP', 10, -20 } }")
     assert out is True, out
+
+
+
+def legacy(script, setup=PARTY):
+    return run(script, setup, legacy=True)
+
+
+@case("3.3.5: the addon loads without IsInRaid, C_Timer, C_LootHistory, and listens for the old roster events")
+def _():
+    out = table(legacy(r"""
+      return { events.registered.PARTY_MEMBERS_CHANGED, events.registered.RAID_ROSTER_UPDATE,
+        events.registered.GROUP_ROSTER_UPDATE == nil, events.registered.START_LOOT_ROLL }"""))
+    assert out == [True, True, True, True], out
+
+
+@case("3.3.5: picks from the client's own lines (no prefix): Need, your Greed, Disenchant, Pass")
+def _():
+    rows = table(legacy(r"""
+      items[1] = 100; fire("START_LOOT_ROLL", 1, 60000)
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_NEED, "Thrall", link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_GREED_SELF, link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_DISENCHANT, "Jaina", link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED, "Uther", link(100)))
+      return shownRows()"""))
+    assert rows == [["item100", ["Pending 0", "Need 1", "Greed 1", "Disenchant 1", "Pass 1"]]], rows
+
+
+@case("3.3.5: 'automatically passed' is the player's pass, not a player 'Thrall automatically'")
+def _():
+    out = table(legacy(r"""
+      items[1] = 100; fire("START_LOOT_ROLL", 1, 60000)
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED_AUTO, "Thrall", link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED_AUTO_FEMALE, "Jaina", link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED_SELF_AUTO, link(100)))
+      local r = GroupLootForever.rolls[1]
+      return { GroupLootForever.names(r, "pass"), GroupLootForever.names(r, "pending") }"""))
+    assert out == [["Eraluna", "Jaina", "Thrall"], ["Uther"]], out
+
+
+@case("3.3.5: 'Everyone passed' and 'You passed on' are not a player named Everyone or You")
+def _():
+    out = table(legacy(r"""
+      items[1], items[2] = 100, 200
+      fire("START_LOOT_ROLL", 1, 60000); fire("START_LOOT_ROLL", 2, 60000)
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED_SELF, link(100)))
+      local r = GroupLootForever.rolls[1]
+      local mine = GroupLootForever.names(r, "pass")
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_ALL_PASSED, link(200)))
+      return { mine, #shownRows() }"""))
+    assert out == [["Eraluna"], 1], out
+
+
+@case("3.3.5: the 'won' lines with positional arguments (%1$s won: %3$s (Need - %2$d)) end that roll")
+def _():
+    out = table(legacy(r"""
+      -- Only the positional lines can end it here.
+      LOOT_ROLL_WON, LOOT_ROLL_YOU_WON = nil, nil
+      items[1], items[2], items[3] = 100, 200, 300
+      for i = 1, 3 do fire("START_LOOT_ROLL", i, 60000) end
+      fire("CHAT_MSG_LOOT", "Thrall won: " .. link(200) .. " |cff818181(Need - 87)|r")
+      local left = {}
+      for _, r in ipairs(GroupLootForever.rolls) do tinsert(left, r.name) end
+      fire("CHAT_MSG_LOOT", "You won: " .. link(100) .. " |cff818181(Greed - 12)|r")
+      return { left, #shownRows() }"""))
+    assert out == [["item100", "item300"], 1], out
+
+
+@case("3.3.5: a locale that swaps the arguments ('%2$s ... %1$s'): the player is argument 1, the item the last")
+def _():
+    out = table(legacy(r"""
+      LOOT_ROLL_NEED = "%2$s: Bedarf von %1$s"
+      items[1] = 100; fire("START_LOOT_ROLL", 1, 60000)
+      fire("CHAT_MSG_LOOT", link(100) .. ": Bedarf von Thrall")
+      return GroupLootForever.names(GroupLootForever.rolls[1], "need")"""))
+    assert out == ["Thrall"], out
+
+
+@case("3.3.5: automatic passes arrive before the roll starts and are kept for it")
+def _():
+    rows = table(legacy(r"""
+      items[1] = 100
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED_AUTO, "Thrall", link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED_SELF_AUTO, link(100)))
+      fire("START_LOOT_ROLL", 1, 60000)
+      return shownRows()"""))
+    assert rows == [["item100", ["Pending 2", "Need 0", "Greed 0", "Pass 2"]]], rows
+
+
+@case("3.3.5: a pick that came long before a roll for that item is not applied to it")
+def _():
+    rows = table(legacy(r"""
+      items[1] = 100
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED_AUTO, "Thrall", link(100)))
+      now = 10
+      fire("START_LOOT_ROLL", 1, 60000)
+      return shownRows()"""))
+    assert rows[0][1] == ["Pending 4", "Need 0", "Greed 0", "Pass 0"], rows
+
+
+@case("3.3.5: the roll time runs out on the OnUpdate timer, which then stops")
+def _():
+    out = table(legacy(r"""
+      items[1] = 100; fire("START_LOOT_ROLL", 1, 60000)
+      tick(64)
+      local before = #shownRows()
+      tick(2)
+      local driver
+      for _, f in ipairs(frames) do if rawget(f, "scripts") and f.scripts.OnUpdate then driver = f end end
+      return { before, #shownRows(), driver.shown }"""))
+    assert out == [1, 0, False], out
+
+
+@case("3.3.5: the roll frame, with the buttons as keys: numbers, pending left of Need, names on hover")
+def _():
+    out = table(legacy(r"""
+      items[1] = 100; fire("START_LOOT_ROLL", 1, 60000); openFrame(1)
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_NEED, "Thrall", link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_NEED, "Uther", link(100)))
+      fire("CHAT_MSG_LOOT", format(LOOT_ROLL_PASSED, "Jaina", link(100)))
+      return { badge("NeedButton") or "-", badge("GreedButton") or "-", badge("PassButton") or "-",
+        pendingLabel() or "-", pendingAnchor() == GroupLootFrame1.needButton,
+        enter("NeedButton"), enter("DisenchantButton") }"""))
+    need, greed, passed, pending, anchor, tip, de = out
+    assert (need, greed, passed, pending, anchor) == (2, "-", 1, "1", True), out
+    assert tip == ["needButton", "|cff0070deThrall|r (34)", "|cfff58cbaUther|r (35)"], tip
+    assert de == ["disenchantButton"], de
+
+
+@case("3.3.5: class colours from r, g, b")
+def _():
+    out = table(legacy(r"""
+      local d = GroupLootForever.describe
+      return { d("A", "ROGUE", 32), d("B", "MAGE", 33), d("C", "HUNTER", 0), d("D", "NOCLASS", 1), d("E", nil, 2) }"""))
+    assert out == ["|cfffff569A|r (32)", "|cff69ccf0B|r (33)", "|cffabd473C|r (??)", "D (1)", "E (2)"], out
+
+
+@case("3.3.5: a raid is raid1..n with you in it; leaving clears the rolls")
+def _():
+    out = table(legacy(r"""
+      items[1] = 100; fire("START_LOOT_ROLL", 1, 60000)
+      local pending = #GroupLootForever.names(GroupLootForever.rolls[1], "pending")
+      group = {}; fire("RAID_ROSTER_UPDATE")
+      return { pending, #shownRows() }""", setup=r"""
+      group = {
+        raid1 = { "Eraluna", "ROGUE", 32, true }, raid2 = { "Thrall", "SHAMAN", 34, true },
+        raid3 = { "Jaina", "MAGE", 33, true }, raid4 = { "Uther", "PALADIN", 35, false },
+      }"""))
+    assert out == [3, 0], out
+
+
+@case("3.3.5: /glf test copies the roll frame without atlases and shows the counts on the copy")
+def _():
+    out = table(legacy(r"""
+      SlashCmdList.GROUPLOOTFOREVER("test")
+      rollFrameUnderTest = GroupLootForeverTestFrame
+      local f = GroupLootForeverTestFrame
+      return { f.shown, badge("NeedButton") or "-", badge("GreedButton") or "-", badge("PassButton") or "-",
+        pendingLabel() or "-", enter("NeedButton"), f.needButton ~= GroupLootFrame1.needButton,
+        rawget(f, "IconFrame") ~= nil and rawget(f, "IconFrame") ~= GroupLootFrame1IconFrame,
+        rawget(f, "IconFrameIcon") ~= nil }""", setup="group = {}"))
+    shown, need, greed, passed, pending, tip, own, icon_frame, icon = out
+    assert (shown, need, greed, passed, pending) == (True, 1, 1, 1, "2"), out
+    assert tip == ["Need", "|cff0070deThrall|r (34)"], tip
+    assert (own, icon_frame, icon) == (True, True, True), out
 
 
 failed = 0

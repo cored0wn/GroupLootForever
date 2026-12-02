@@ -27,6 +27,17 @@ Disenchant and Transmog get a count too, once someone picks them. It all works i
 Get it from [CurseForge](https://www.curseforge.com/wow/addons/grouplootforever), or copy the `GroupLootForever` folder to
 `World of Warcraft\_forever_\Interface\AddOns\GroupLootForever`, then log in or `/reload`.
 
+### WoW 3.3.5a (Wrath of the Lich King, private servers)
+
+The same addon is written to run on a 3.3.5a client too, for example on a TrinityCore server
+(checked against the client's own files and a test, not played in game yet): copy the
+`GroupLootForever` folder to `World of Warcraft\Interface\AddOns`, then log in. If the
+client lists it as out of date, tick "Load out of date AddOns". It reads the same chat
+lines (the client builds them from its own strings, in its own language) and puts the same
+numbers on the game's roll frame, with Disenchant but without Transmog and without the
+loot history. The server announces automatic passes before it starts the roll; those
+count too.
+
 ## Commands
 
 | Command | |
